@@ -21,6 +21,7 @@ import {
 import { useSuperAdmin } from "@/lib/auth-context";
 import { api } from "@/lib/api";
 import EmergencyPauseControl from "@/components/EmergencyPauseControl";
+import { reconcileAuditRows, type YieldTx } from "@/lib/yield-audit";
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -36,20 +37,7 @@ export interface VaultParams {
   adminAddress: string;
 }
 
-export interface YieldTx {
-  id: string;
-  txHash: string;
-  timestamp: string;
-  /** Full Stellar public key of the address involved. */
-  address: string;
-  action: "deposit" | "withdraw" | "yield_accrual" | "config";
-  tokenVolume: number;
-  asset: string;
-  blockHeight?: number;
-  fee?: number;
-  yieldIndex?: number;
-  details?: string;
-}
+export type { YieldTx };
 
 type SortKey = keyof Pick<YieldTx, "timestamp" | "address" | "action" | "tokenVolume">;
 type ActionFilter = YieldTx["action"] | "all";
@@ -148,108 +136,6 @@ function validateVaultParams(p: VaultParams): FormErrors {
 
   return errors;
 }
-
-// ── Mock data (seeded ledger audit records) ────────────────────────────────────
-
-const MOCK_TXS: YieldTx[] = [
-  {
-    id: "1",
-    txHash: "abc123def456789012345678901234567890abcd",
-    timestamp: "2026-06-25T10:00:00Z",
-    address: "GD3XABCDEFGHIJKLMNOPQRSTUVWXYZ12345678ABCD",
-    action: "deposit",
-    tokenVolume: 1000,
-    asset: "USDC",
-    blockHeight: 48231902,
-    fee: 0.00001,
-    yieldIndex: 1.04285012,
-  },
-  {
-    id: "2",
-    txHash: "bcd234efg5678901234567890123456789012345",
-    timestamp: "2026-06-24T15:30:00Z",
-    address: "GA1YEFGHIJKLMNOPQRSTUVWXYZ1234567890EFGH",
-    action: "yield_accrual",
-    tokenVolume: 25.5,
-    asset: "USDC",
-    blockHeight: 48198344,
-    fee: 0.00001,
-    yieldIndex: 1.04261295,
-  },
-  {
-    id: "3",
-    txHash: "cde345fgh6789012345678901234567890123456",
-    timestamp: "2026-06-23T09:15:00Z",
-    address: "GB2ZIJKLMNOPQRSTUVWXYZ1234567890ABCDIJKL",
-    action: "withdraw",
-    tokenVolume: 500,
-    asset: "USDC",
-    blockHeight: 48164721,
-    fee: 0.00001,
-    yieldIndex: 1.04238714,
-  },
-  {
-    id: "4",
-    txHash: "def456ghi7890123456789012345678901234567",
-    timestamp: "2026-06-22T12:00:00Z",
-    address: "GD3XABCDEFGHIJKLMNOPQRSTUVWXYZ12345678ABCD",
-    action: "config",
-    tokenVolume: 0,
-    asset: "—",
-    blockHeight: 48131050,
-    fee: 0.00001,
-    yieldIndex: 1.04215433,
-    details: "Admin updated APY parameters and yield curve",
-  },
-  {
-    id: "5",
-    txHash: "efg567hij8901234567890123456789012345678",
-    timestamp: "2026-06-21T08:45:00Z",
-    address: "GC4AMNOPQRSTUVWXYZ1234567890ABCDEFGHMNOP",
-    action: "deposit",
-    tokenVolume: 2500,
-    asset: "USDC",
-    blockHeight: 48097389,
-    fee: 0.00001,
-    yieldIndex: 1.04192015,
-  },
-  {
-    id: "6",
-    txHash: "fgh678ijk9012345678901234567890123456789",
-    timestamp: "2026-06-20T17:20:00Z",
-    address: "GE5BOPQRSTUVWXYZ1234567890ABCDEFGHIJOPQR",
-    action: "yield_accrual",
-    tokenVolume: 62.3,
-    asset: "USDC",
-    blockHeight: 48063728,
-    fee: 0.00001,
-    yieldIndex: 1.04168924,
-  },
-  {
-    id: "7",
-    txHash: "ghi789jkl0123456789012345678901234567890",
-    timestamp: "2026-06-19T11:05:00Z",
-    address: "GF6CQRSTUVWXYZ1234567890ABCDEFGHIJKLQRST",
-    action: "withdraw",
-    tokenVolume: 1200,
-    asset: "USDC",
-    blockHeight: 48030067,
-    fee: 0.00001,
-    yieldIndex: 1.04145781,
-  },
-  {
-    id: "8",
-    txHash: "hij890klm1234567890123456789012345678901",
-    timestamp: "2026-06-18T14:55:00Z",
-    address: "GA1YEFGHIJKLMNOPQRSTUVWXYZ1234567890EFGH",
-    action: "deposit",
-    tokenVolume: 750,
-    asset: "USDC",
-    blockHeight: 47996406,
-    fee: 0.00001,
-    yieldIndex: 1.04122509,
-  },
-];
 
 const ACTION_META: Record<
   YieldTx["action"],
@@ -508,14 +394,15 @@ export default function YieldPage() {
         // Record on-chain config audit log event (#1012)
         const newAuditEntry: YieldTx = {
           id: `cfg-${Date.now()}`,
-          txHash: `tx_${Math.random().toString(16).slice(2, 10)}${result.signedTxXdr.slice(0, 20)}`,
+          // Hash and ledger height come from the audit API once the
+          // transaction is indexed — never synthesized here (#1151).
+          txHash: "",
           timestamp: new Date().toISOString(),
           address: wallet.publicKey,
           action: "config",
           tokenVolume: 0,
           asset: "—",
-          blockHeight: 48240000 + Math.floor(Math.random() * 5000),
-          fee: 0.00001,
+          pending: true,
           yieldIndex: updatedMetrics.newYieldIndex,
           details: `APY adjusted to ${params.apy}%, Base Rate: ${params.baseInterestRate}%, Dynamic Rules: ${params.dynamicApyEnabled ? params.dynamicRuleType : "disabled"}`,
         };
@@ -533,7 +420,7 @@ export default function YieldPage() {
   );
 
   // ── Detailed Ledger Audit Log State & Query Integration (#1012) ──────────────
-  const [auditTransactions, setAuditTransactions] = useState<YieldTx[]>(MOCK_TXS);
+  const [auditTransactions, setAuditTransactions] = useState<YieldTx[]>([]);
   const [auditLoading, setAuditLoading] = useState(false);
   const [search, setSearch] = useState("");
   const [actionFilter, setActionFilter] = useState<ActionFilter>("all");
@@ -543,10 +430,14 @@ export default function YieldPage() {
   const [sortAsc, setSortAsc] = useState(false);
   const [page, setPage] = useState(1);
   const [expandedRow, setExpandedRow] = useState<string | null>(null);
+  const [auditError, setAuditError] = useState<string | null>(null);
+  const [totalFromApi, setTotalFromApi] = useState<number | null>(null);
+  const [copiedHash, setCopiedHash] = useState<string | null>(null);
 
   // Fetch audit log entries from database endpoints (#1012)
   const fetchAuditHistory = useCallback(async () => {
     setAuditLoading(true);
+    setAuditError(null);
     try {
       const res = await api.yieldAuditLogs({
         q: search.trim() || undefined,
@@ -556,35 +447,22 @@ export default function YieldPage() {
         limit: 50,
       });
 
-      if (res && Array.isArray(res.items) && res.items.length > 0) {
-        const mapped: YieldTx[] = res.items.map((item) => ({
-          id: item.id,
-          txHash: item.tx_hash,
-          timestamp: item.created_at,
-          address: item.address || "GD3XABCDEFGHIJKLMNOPQRSTUVWXYZ12345678ABCD",
-          action: (item.type.toLowerCase().includes("deposit")
-            ? "deposit"
-            : item.type.toLowerCase().includes("withdraw")
-            ? "withdraw"
-            : item.type.toLowerCase().includes("config")
-            ? "config"
-            : "yield_accrual") as YieldTx["action"],
-          tokenVolume: Math.abs(item.amount) / 10_000_000,
-          asset: item.asset || "USDC",
-          blockHeight: item.block_height,
-          fee: item.fee ?? 0.00001,
-        }));
-
-        // Merge backend database transactions with local state, preserving recent changes
-        setAuditTransactions((prev) => {
-          const configItems = prev.filter((p) => p.action === "config");
-          const existingIds = new Set(mapped.map((m) => m.id));
-          const uniqueConfigs = configItems.filter((c) => !existingIds.has(c.id));
-          return [...uniqueConfigs, ...mapped];
-        });
+      if (res && typeof res.total === "number") {
+        setTotalFromApi(res.total);
+      } else {
+        setTotalFromApi(null);
       }
-    } catch {
-      // Backend database offline: graceful local query filtering over ledger history
+
+      setAuditTransactions((prev) =>
+        reconcileAuditRows(prev, Array.isArray(res?.items) ? res.items : []),
+      );
+    } catch (err) {
+      // Never keep stale or sample rows on failure — only pending local entries.
+      setTotalFromApi(null);
+      setAuditTransactions((prev) => reconcileAuditRows(prev, null));
+      setAuditError(
+        err instanceof Error ? err.message : "Failed to load audit history from database",
+      );
     } finally {
       setAuditLoading(false);
     }
@@ -638,6 +516,18 @@ export default function YieldPage() {
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const paginated = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+
+  const copyHash = useCallback(async (hash: string) => {
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard) {
+        await navigator.clipboard.writeText(hash);
+        setCopiedHash(hash);
+        setTimeout(() => setCopiedHash((cur) => (cur === hash ? null : cur)), 1500);
+      }
+    } catch {
+      // Clipboard unavailable — silently ignore
+    }
+  }, []);
 
   const toggleSort = (key: SortKey) => {
     if (sortKey === key) setSortAsc((v) => !v);
@@ -751,6 +641,41 @@ export default function YieldPage() {
 
   const hasValidationErrors = Object.keys(formErrors).length > 0;
 
+  // ── #1038: TVL Metric Counter ─────────────────────────────────────────────────
+  const [tvl, setTvl] = useState<number | null>(null);
+  const [tvlLoading, setTvlLoading] = useState(true);
+  const [tvlError, setTvlError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setTvlLoading(true);
+    setTvlError(null);
+    api
+      .yieldStats()
+      .then((res) => {
+        if (!cancelled) setTvl(res.total_value_locked);
+      })
+      .catch((err) => {
+        if (!cancelled)
+          setTvlError(err instanceof Error ? err.message : "Failed to load TVL");
+      })
+      .finally(() => {
+        if (!cancelled) setTvlLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  /** Format a numeric vault balance as a USD currency string, e.g. $1,234.56 */
+  const formatTvl = (value: number): string =>
+    new Intl.NumberFormat("en-US", {
+      style: "currency",
+      currency: "USD",
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(value);
+
   return (
     <div>
       <div className="flex items-start justify-between mb-1">
@@ -761,6 +686,49 @@ export default function YieldPage() {
           </p>
         </div>
         <WalletBadge wallet={wallet} />
+      </div>
+
+      {/* ── #1038: TVL Metric Counter Card ──────────────────────────────────────── */}
+      <div
+        data-testid="tvl-counter-card"
+        className="mt-4 mb-2 bg-white border border-slate-200 rounded-xl p-5 shadow-sm flex items-center justify-between"
+      >
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+            Total Value Locked (TVL)
+          </p>
+          {tvlLoading ? (
+            <div className="h-8 w-40 animate-pulse rounded bg-slate-100 mt-1" />
+          ) : tvlError ? (
+            <p className="text-sm text-red-500 mt-1">{tvlError}</p>
+          ) : (
+            <p
+              data-testid="tvl-value"
+              className="text-3xl font-bold text-indigo-600 mt-1 tabular-nums"
+            >
+              {formatTvl(tvl ?? 0)}
+            </p>
+          )}
+          <p className="text-xs text-slate-400 mt-1">Live vault balance across all depositors</p>
+        </div>
+        <div className="hidden sm:flex items-center justify-center w-12 h-12 rounded-full bg-indigo-50 text-indigo-600">
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="24"
+            height="24"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 2L2 7l10 5 10-5-10-5z" />
+            <path d="M2 17l10 5 10-5" />
+            <path d="M2 12l10 5 10-5" />
+          </svg>
+        </div>
       </div>
 
       {/* Tab Bar */}
@@ -1438,9 +1406,22 @@ export default function YieldPage() {
 
               <span className="ml-auto text-xs text-slate-400 shrink-0">
                 {filtered.length} record{filtered.length !== 1 ? "s" : ""}
+                {totalFromApi != null && totalFromApi !== filtered.length
+                  ? ` of ${totalFromApi}`
+                  : ""}
               </span>
             </div>
           </div>
+
+          {auditError && (
+            <div
+              role="alert"
+              data-testid="audit-error"
+              className="p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700"
+            >
+              Could not load audit history: {auditError}
+            </div>
+          )}
 
           {/* Table */}
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm">
@@ -1488,10 +1469,33 @@ export default function YieldPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {paginated.length === 0 ? (
+                  {auditLoading && paginated.length === 0 ? (
                     <tr>
                       <td colSpan={7} className="px-4 py-10 text-center text-slate-400">
-                        No transactions match your filters
+                        <span className="inline-flex items-center gap-2">
+                          <svg className="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none">
+                            <circle
+                              className="opacity-25"
+                              cx="12"
+                              cy="12"
+                              r="10"
+                              stroke="currentColor"
+                              strokeWidth="4"
+                            />
+                            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z" />
+                          </svg>
+                          Loading audit history…
+                        </span>
+                      </td>
+                    </tr>
+                  ) : paginated.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="px-4 py-10 text-center text-slate-400">
+                        {auditTransactions.length === 0
+                          ? auditError
+                            ? "Audit history unavailable"
+                            : "No audit records yet"
+                          : "No transactions match your filters"}
                       </td>
                     </tr>
                   ) : (
@@ -1509,9 +1513,31 @@ export default function YieldPage() {
                               className="flex items-center px-4 py-3 cursor-pointer select-none"
                             >
                               <div className="w-[18%] font-mono text-xs text-slate-500 whitespace-nowrap">
-                                <span title={tx.txHash}>
-                                  {tx.txHash.slice(0, 10)}…{tx.txHash.slice(-6)}
-                                </span>
+                                {tx.pending ? (
+                                  <span
+                                    data-testid="audit-pending"
+                                    className="rounded-full bg-amber-50 px-2 py-0.5 font-sans font-semibold text-amber-700 ring-1 ring-amber-200"
+                                  >
+                                    Pending indexing
+                                  </span>
+                                ) : (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    copyHash(tx.txHash);
+                                  }}
+                                  title={`Copy ${tx.txHash}`}
+                                  className="inline-flex items-center gap-1 hover:text-indigo-600 transition-colors"
+                                >
+                                  <span>
+                                    {tx.txHash.slice(0, 10)}…{tx.txHash.slice(-6)}
+                                  </span>
+                                  <span className="text-[10px] text-slate-400">
+                                    {copiedHash === tx.txHash ? "✓" : "⧉"}
+                                  </span>
+                                </button>
+                                )}
                               </div>
                               <div className="w-[18%] text-slate-600 whitespace-nowrap">
                                 <div>{format(new Date(tx.timestamp), "MMM d, yyyy")}</div>
@@ -1537,6 +1563,11 @@ export default function YieldPage() {
                                       maximumFractionDigits: 4,
                                     })
                                   : "—"}
+                                {tx.tokenVolume > 0 && tx.asset && tx.asset !== "—" && (
+                                  <span className="ml-1 text-xs font-normal text-slate-400">
+                                    {tx.asset}
+                                  </span>
+                                )}
                               </div>
                               <div className="w-[7%] text-slate-500">{tx.asset}</div>
                               <div className="w-[7%] font-mono text-xs text-slate-500">
@@ -1550,7 +1581,7 @@ export default function YieldPage() {
                                     <p className="font-semibold text-slate-500 uppercase tracking-wide mb-1">
                                       Full Tx Hash
                                     </p>
-                                    <p className="font-mono text-slate-700 break-all">{tx.txHash}</p>
+                                    <p className="font-mono text-slate-700 break-all">{tx.txHash || "Pending"}</p>
                                   </div>
                                   <div>
                                     <p className="font-semibold text-slate-500 uppercase tracking-wide mb-1">
@@ -1614,6 +1645,7 @@ export default function YieldPage() {
               <div className="border-t border-slate-100 px-4 py-3 flex items-center justify-between">
                 <p className="text-xs text-slate-500">
                   Page {page} of {totalPages} · {filtered.length} records
+                  {totalFromApi != null ? ` (${totalFromApi} total in database)` : ""}
                 </p>
                 <div className="flex gap-1">
                   <button

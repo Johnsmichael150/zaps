@@ -271,9 +271,7 @@ async fn main() {
                 Some(lock)
             }
             Err(e) => {
-                tracing::error!(
-                    "Failed to initialize BatchLock, continuing without it: {e}"
-                );
+                tracing::error!("Failed to initialize BatchLock, continuing without it: {e}");
                 None
             }
         },
@@ -335,7 +333,14 @@ async fn main() {
         Router::new()
             .nest("/api/feed", api::feed_routes(pool.clone()))
             .nest("/api/social", api::social_routes(pool.clone()))
+            .nest("/api/transactions", api::transaction_routes(pool.clone()))
             .nest("/api/bridge", api::bridge_routes(bridge_state.clone()))
+            .nest(
+                "/api/bank-accounts",
+                api::bank_accounts::bank_account_routes(
+                    api::bank_accounts::BankAccountState::from_env(pool.clone()),
+                ),
+            )
             .nest("/api/registry", api::registry_routes(pool.clone()))
             .nest(
                 "/api/yield",
@@ -344,7 +349,24 @@ async fn main() {
                     yield_cache.clone(),
                 )),
             )
-            .nest("/api/payouts", api::payout_routes(bridge_state.clone())),
+            .nest("/api/payouts", api::payout_routes(bridge_state.clone()))
+            // #1218 — authenticated device token registration + preferences.
+            .nest(
+                "/api/notifications",
+                Router::new()
+                    .route(
+                        "/device-tokens",
+                        post(api::push_notifications::register_device)
+                            .delete(api::push_notifications::unregister_device),
+                    )
+                    .route(
+                        "/preferences",
+                        get(api::push_notifications::get_preferences)
+                            .put(api::push_notifications::update_preferences),
+                    )
+                    .with_state(api::push_notifications::PushState::new(pool.clone())),
+            )
+            .nest("/api/circles", api::circle_routes(pool.clone())),
         pool.clone(),
         auth_cache.clone(),
         privy_jwks,
@@ -467,6 +489,23 @@ async fn main() {
         services::disbursement_worker::run(disbursement_pool, disbursement_config, shutdown_rx)
             .await;
     });
+
+    // #1226: Reconcile local circle financial records against Stellar.
+    let reconciliation_pool = pool.clone();
+    services::circle_reconciliation::spawn(
+        reconciliation_pool,
+        config.stellar_rpc_url.clone(),
+        services::circle_reconciliation::ReconciliationConfig::from_env(),
+    );
+
+    // #1224: Expire old circle idempotency records.
+    api::circle_idempotency::spawn_cleanup(pool.clone());
+
+    // #1219: Hourly circle contribution reminder scheduler.
+    let reminder_pool = pool.clone();
+    worker_handles.push(tokio::spawn(async move {
+        services::circle_scheduler::run(reminder_pool, std::time::Duration::from_secs(3600)).await;
+    }));
 
     let addr = SocketAddr::from(([0, 0, 0, 0], 8080));
     tracing::info!("Listening on {}", addr);
@@ -759,7 +798,12 @@ async fn probe_redis(redis_url: Option<&str>) -> RedisHealth {
 #[cfg(test)]
 mod health_tests {
     use super::liveness_probe;
-    use axum::{body::Body, http::{Request, StatusCode}, routing::get, Router};
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode},
+        routing::get,
+        Router,
+    };
     use tower::ServiceExt;
 
     fn liveness_router() -> Router {
@@ -818,7 +862,10 @@ mod health_tests {
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default();
 
-        assert!(content_type.contains("application/json"), "expected JSON content-type, got {content_type}");
+        assert!(
+            content_type.contains("application/json"),
+            "expected JSON content-type, got {content_type}"
+        );
     }
 }
 

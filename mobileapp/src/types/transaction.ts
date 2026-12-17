@@ -33,6 +33,7 @@ export interface TransactionPage {
   items: Transaction[];
   nextCursor: string | null;
   total: number;
+  offlineCache?: boolean;
 }
 
 export interface TransactionFilters {
@@ -44,6 +45,8 @@ export interface TransactionFilters {
   amountMin?: string;
   amountMax?: string;
   yieldOnly?: boolean;
+  /** Narrow yield updates to one yield type (implies yieldOnly). */
+  yieldType?: YieldType;
   /** Asset code filter (e.g. "XLM", "USDC", "USDT"). */
   asset?: string;
 }

@@ -7,6 +7,8 @@ members = [
     "contracts/social_graph",
     "contracts/allbridge_receiver",
     "contracts/yield_vault",
+    "contracts/circles",
+    "contracts/split_registry",
 ]
 
 [profile.release]

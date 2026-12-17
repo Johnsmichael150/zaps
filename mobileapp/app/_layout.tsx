@@ -220,6 +220,21 @@ function LayoutContent() {
         <Stack.Screen name="password" />
         <Stack.Screen name="biometric" />
         <Stack.Screen name="username" />
+        <Stack.Screen
+          name="circles/[id]"
+          options={{ animation: "slide_from_right" }}
+        />
+
+        {/* Split Payments — issues #1279, #1280, #1282 */}
+        <Stack.Screen name="splits/index" options={{ animation: "fade" }} />
+        <Stack.Screen
+          name="splits/create"
+          options={{ animation: "slide_from_right" }}
+        />
+        <Stack.Screen
+          name="splits/[id]"
+          options={{ animation: "slide_from_right" }}
+        />
 
         {/* Secure key management screens — Issue #97 */}
         <Stack.Screen
